@@ -102,8 +102,8 @@ public partial class Desk:Window {
   Close();
  }
 #endif
- public Desk(bool preview,bool scanPreview=false){
-  InitializeComponent();opts=Store.Load();ReadManual();SetControls();InitPlaceholder();
+ public Desk(bool preview,bool scanPreview=false,bool testing=false){
+  InitializeComponent();usePreview=!preview&&!testing;ConfigureWindow(usePreview);opts=Store.Load();ReadManual();SetControls();InitPlaceholder();
   SourceInitialized+=(_,_)=>{
    IntPtr h=new System.Windows.Interop.WindowInteropHelper(this).Handle;
    var source=System.Windows.Interop.HwndSource.FromHwnd(h);
@@ -115,6 +115,7 @@ public partial class Desk:Window {
   if(preview){ShowInTaskbar=false;Left=-20000;Top=-20000;WindowStartupLocation=WindowStartupLocation.Manual;}
   Loaded+=async (_,_)=>{
 #if DEBUG
+   if(testing)return;
    if(scanPreview){await ScanPreview();return;}
 #endif
    await Scan();
@@ -128,12 +129,12 @@ public partial class Desk:Window {
   Closing+=(_,_)=>exit.Cancel();
  }
  void Adapt(){
-  bool small=ActualWidth<610;
+  bool small=ActualWidth<680;
   ChartPanel.Visibility=small?Visibility.Collapsed:Visibility.Visible;
   LeftColumn.Width=small?new GridLength(0):new GridLength(48,GridUnitType.Star);
   NextRun.Visibility=Visibility.Collapsed;
-  Status.MaxWidth=Math.Max(60,ActualWidth-300);
-  if(!busy && report!=null)Status.Text=small?shortStatus:longStatus;
+  Status.MaxWidth=Math.Max(56,ActualWidth-314);
+  if(!busy&&scanning==null&&report!=null)Status.Text=small?shortStatus:longStatus;
   if(small&&filter!=null){filter=null;Populate();}
  }
  void Drag(object sender,System.Windows.Input.MouseButtonEventArgs e){
@@ -145,17 +146,18 @@ public partial class Desk:Window {
  }
  void Quit(object s,RoutedEventArgs e)=>Close();
  void Minimize(object s,RoutedEventArgs e){
-  if(!Park())WindowState=WindowState.Minimized;
+  WindowState=WindowState.Minimized;
  }
  void Keys(object s,System.Windows.Input.KeyEventArgs e){
-  if(e.Key==System.Windows.Input.Key.Escape){if(Picker.IsOpen)Picker.IsOpen=false;else Page(Back);}
-  if(e.Key==System.Windows.Input.Key.F5&&!busy&&HomePanel.IsVisible)_=Scan();
+  if(e.Key==System.Windows.Input.Key.Escape){if(Picker.IsOpen)Picker.IsOpen=false;else if(!HomePanel.IsVisible)Page(Back);else CancelScan();}
+  if(e.Key==System.Windows.Input.Key.F5&&!busy&&scanning==null&&HomePanel.IsVisible)_=Scan();
  }
  void GoSettings(object s,RoutedEventArgs e)=>Page(Setup);
  void Navigate(object s,RoutedEventArgs e)=>Page(s);
  void Page(object s){
   bool home=s==Back;
-  HomePanel.Visibility=Logo.Visibility=ScanBtn.Visibility=Status.Visibility=home?Visibility.Visible:Visibility.Collapsed;
+  HomePanel.Visibility=Logo.Visibility=Status.Visibility=home?Visibility.Visible:Visibility.Collapsed;
+  ScanBtn.Visibility=home||scanning!=null?Visibility.Visible:Visibility.Collapsed;
   Back.Visibility=home?Visibility.Collapsed:Visibility.Visible;
   RulesPanel.Visibility=s==Setup?Visibility.Visible:Visibility.Collapsed;
   LogPanel.Visibility=s==Journal?Visibility.Visible:Visibility.Collapsed;
@@ -227,10 +229,9 @@ public partial class Desk:Window {
   Activity.BeginAnimation(OpacityProperty,new DoubleAnimation(active?1:0,TimeSpan.FromMilliseconds(active?130:85)));
  }
  void Busy(bool b){
-  if(busy!=b)ShowActivity(b);
   busy=b;ScanBtn.IsEnabled=SaveBtn.IsEnabled=Rows.IsEnabled=Immediate.IsEnabled=Fragments.IsEnabled=Queue.IsEnabled=Ranking.IsEnabled=ChartPanel.IsEnabled=!b;
-  TypeFilter.IsEnabled=!b;Fragments.IsEnabled=!b&&opts.Mode("parts")>0;
-  All.IsEnabled=!b&&Rows.Items.Count>0;CleanBtn.IsEnabled=!b&&Rows.SelectedItems.Count>0;}
+  TypeFilter.IsEnabled=!b;RefreshControls();
+ }
  void Selected(object s,SelectionChangedEventArgs e){
   if(rebinding)return;
   All.Content=Rows.SelectedItems.Count>0&&Rows.SelectedItems.Count==Rows.Items.Count?"取消全选":"全选";
@@ -241,11 +242,12 @@ public partial class Desk:Window {
  }
  void ShowList(object s,RoutedEventArgs e){queue=s==Queue;filter=null;Populate();}
  void Populate(){
-  var r=report;if(r==null)return;
+  var r=report;
   RankScroll.Visibility=queue?Visibility.Collapsed:Visibility.Visible;
   Rows.Visibility=queue?Visibility.Visible:Visibility.Collapsed;
   Quick.Visibility=CleanBtn.Visibility=queue?Visibility.Visible:Visibility.Collapsed;
   Ranking.Content=filter==null?"目录":filter[5..].Replace("-","/")+"  ×";
+  if(r==null)return;
   Queue.Content="待清理  "+Engine.Size(Rows.Items.Cast<Item>().Sum(i=>i.Bytes));
   Queue.ToolTip="候选合计 "+Engine.Size(r.Sum)+" · 仅处理勾选项";
   var active=ColorOf("#30394F");var inactive=ColorOf("#ADB5C8");
@@ -288,48 +290,28 @@ public partial class Desk:Window {
    Bars.Children.Add(col);
   }
  }
- async Task Scan(string? msg=null){
-  Remember();
-  Busy(true);
-  Status.Text="扫描中…";
-  if(report==null){Empty.Visibility=Visibility.Collapsed;GhostRows.Visibility=Visibility.Visible;}
-  try{
-   var r=await Task.Run(()=>engine.Scan(opts,review));
-#if DEBUG
-   if(mockList){
-    r.Items.Clear();
-    foreach(var sample in new[]{("0.pcm",203126105L),("1.pcm",65231104L),("2.pcm",17860134L)}){
-     r.Items.Add(new(@"C:\Samples\2026-12-20\demo\work\"+sample.Item1,"dpcm",sample.Item2,"mock",@"D:\Samples\demo"));
-    }
-   }
-#endif
-   bool redraw=report==null||report.Count!=r.Count||!report.Folders.SequenceEqual(r.Folders);
-   report=r;
-   GhostRows.Visibility=Visibility.Collapsed;
-   if(filter!=null&&!r.Folders.Any(f=>f.Stamp==filter&&f.Bytes>0))filter=null;
-   if(redraw)Plot(r);
-   BindItems();
-   if(RulesPanel.IsVisible&&activeTab==PathTab)DrawPaths();
-   shortStatus=msg==null?DateTime.Now.ToString("HH:mm"):"已完成";
-   longStatus=msg??DateTime.Now.ToString("HH:mm");
-   Status.Text=ActualWidth<610?shortStatus:longStatus;
-   Status.ToolTip=(msg??"最近扫描")+"   "+Engine.Size(r.Total)+$"   跳过 {r.Skipped} 项"+"\n"+string.Join("\n",r.Notes);
-   Timing.Text=opts.Enabled?opts.When:"已暂停";NextRun.Text=opts.Enabled?Scheduler.Next():"";Schedule.ToolTip=NextRun.Text+"   点击调整计划";
-  }catch(Exception ex){Status.Text="扫描未完成";Status.ToolTip=ex.Message;GhostRows.Visibility=Visibility.Collapsed;if(report==null){Empty.Text="扫描失败，按 F5 重试";Empty.Visibility=Visibility.Visible;}}
-  finally{Busy(false);}
- }
- async void Refresh(object s,RoutedEventArgs e)=>await Scan();
  async void Clean(object s,RoutedEventArgs e){
   var picked=Rows.SelectedItems.Cast<Item>().ToArray();if(picked.Length==0)return;
   var details=string.Join("\n",picked.GroupBy(x=>x.Kind).Select(g=>$"{g.Key}   {Engine.Size(g.Sum(i=>i.Bytes))}"));
   if(MessageBox.Show(this,$"将所选 {picked.Length} 组（{Engine.Size(picked.Sum(x=>x.Bytes))}）移到回收站？\n\n{details}\n\n单份文件和依赖可能仍被项目引用。可从回收站还原。","确认清理",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
-  Busy(true);Status.Text="清理中…";
+  CancelScan();Busy(true);Status.Text="核验所选项…";
   var source=new TaskCompletionSource<(int count,long sum)>(TaskCreationOptions.RunContinuationsAsynchronously);
   // Keep an in-flight shell operation alive, but never start the next item after exit.
   var t=new Thread(()=>{try{source.SetResult(Program.Locked(()=>engine.Clean(opts,picked,Store.Log,review,exit.Token)));}catch(Exception ex){source.SetException(ex);}});
   t.SetApartmentState(ApartmentState.STA);t.Start();
-  try{var done=await source.Task;await Scan($"已回收 {Engine.Size(done.sum)} · 跳过 {picked.Length-done.count}");}
-  catch(Exception ex){await Scan(ex.Message);}
+  string msg;
+  try{
+   var done=await source.Task;
+   msg=$"已回收 {Engine.Size(done.sum)} · 跳过 {picked.Length-done.count}";
+   if(done.count==picked.Length&&report!=null){
+    var moved=picked.ToHashSet();
+    report.Items.RemoveAll(moved.Contains);
+    BindItems();
+   }
+  }catch(Exception ex){msg=ex.Message;}
+  if(exit.IsCancellationRequested)return;
+  Busy(false);
+  await Scan(msg);
  }
  void Save(object s,RoutedEventArgs e){
   try{

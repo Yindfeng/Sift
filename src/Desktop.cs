@@ -40,18 +40,16 @@ public partial class Desk {
   return true;
  }
  public void Restore(){
-  bool wasVisible=IsVisible;
   if(WindowState==WindowState.Minimized)WindowState=restoreState;
   Show();
   if(tray!=null)tray.Visible=false;
   Activate();Focus();
-  if(!wasVisible&&!busy&&report!=null&&HomePanel.IsVisible)_=Scan();
  }
  public void AttachTray(){
   if(tray==null){
    var menu=new Forms.ContextMenuStrip{ShowImageMargin=false};
    menu.Items.Add("打开 Sift",null,(_,_)=>Restore());
-   menu.Items.Add("扫描",null,(_,_)=>{bool was=IsVisible;Restore();Page(Back);if(!busy&&(was||report!=null))_=Scan();});
+   menu.Items.Add("扫描",null,(_,_)=>{bool ready=IsLoaded;Restore();Page(Back);if(ready&&!busy&&scanning==null)_=Scan();});
    menu.Items.Add("设置",null,(_,_)=>{Restore();Page(Setup);});
    menu.Items.Add("回收站",null,(_,_)=>Open("explorer.exe","shell:RecycleBinFolder"));
    menu.Items.Add(new Forms.ToolStripSeparator());
@@ -59,11 +57,11 @@ public partial class Desk {
    tray=new Forms.NotifyIcon{Text="Sift · 工作区清理",Icon=System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!)??System.Drawing.SystemIcons.Application,ContextMenuStrip=menu};
    tray.MouseClick+=(_,e)=>{if(e.Button==Forms.MouseButtons.Left)Restore();};
    StateChanged+=(_,_)=>{
-    if(WindowState==WindowState.Minimized)Park();
-    else restoreState=WindowState;
+    tray.Visible=WindowState==WindowState.Minimized&&opts.Tray;
+    if(WindowState!=WindowState.Minimized)restoreState=WindowState;
    };
    Closed+=(_,_)=>{tray.Visible=false;tray.Dispose();menu.Dispose();Application.Current.Shutdown();};
   }
-  MinimizeButton.ToolTip=opts.Tray?"最小化到托盘":"最小化";
+  MinimizeButton.ToolTip=opts.Tray?"最小化 · 同时显示托盘图标":"最小化";
  }
 }

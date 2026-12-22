@@ -3,6 +3,9 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Input;
 namespace Sift;
+public class ReviewList:ListBox {
+ internal void SelectBatch(IEnumerable<Item> items)=>SetSelectedItems(items);
+}
 public partial class Desk{
  readonly Dictionary<string,(CheckBox scan,CheckBox? auto)> controlMap=new();
  List<string> extra=[],caches=[],packages=[];
@@ -23,8 +26,6 @@ public partial class Desk{
   Hint.ToolTip=Hint.Text;
   if(b==PathTab)DrawPaths();
  }
- void TrayChanged(object s,RoutedEventArgs e){if(TrayToggle.IsChecked!=true)AutoToggle.IsChecked=false;}
- void AutoChanged(object s,RoutedEventArgs e){if(AutoToggle.IsChecked==true)TrayToggle.IsChecked=true;}
  TextBlock HeadingRow(string text)=>new(){Text=text,Foreground=ColorOf("#8CAAEB"),FontSize=12,Margin=new Thickness(0,11,0,6)};
  void InitSettings(){
   extra=opts.Roots.ToList();caches=opts.CacheRoots.ToList();packages=opts.Packages.ToList();
@@ -125,7 +126,7 @@ public partial class Desk{
    rebinding=true;
    try{
     Rows.ItemsSource=updated;
-    foreach(var i in updated)if(included.Contains(i)||i.Suggested&&!excluded.Contains(i))Rows.SelectedItems.Add(i);
+    Rows.SelectBatch(updated.Where(i=>included.Contains(i)||i.Suggested&&!excluded.Contains(i)));
    }finally{rebinding=false;}
   }
   Populate();Selected(Rows,null!);

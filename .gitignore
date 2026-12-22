@@ -16,3 +16,7 @@ tests.txt
 fixture-*/
 settings.json
 manual.json
+preview-v*.json
+window.json
+window-tests.txt
+timeline.txt

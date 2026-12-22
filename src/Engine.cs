@@ -29,16 +29,18 @@ class Tree(string path) {
   return pyDirs.GetValueOrDefault(rel)??[];
  }
  public DateTime Latest;
- public void Read(DirectoryInfo d,string prefix=""){
+ public void Read(DirectoryInfo d,string prefix="",CancellationToken stop=default){
+  stop.ThrowIfCancellationRequested();
   if((d.Attributes & FileAttributes.ReparsePoint)!=0) throw new IOException("含目录联接");
   Latest=Latest>d.LastWriteTimeUtc?Latest:d.LastWriteTimeUtc;
   foreach(var f in d.EnumerateFileSystemInfos()){
    if((f.Attributes & (FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)throw new IOException("含链接或离线文件");
+   stop.ThrowIfCancellationRequested();
    string rel=prefix+f.Name;
    if(f is DirectoryInfo sub){
     if(sub.Name.Equals("outputs",StringComparison.OrdinalIgnoreCase) || sub.Name.Equals(".codex",StringComparison.OrdinalIgnoreCase))throw new IOException("嵌套保护目录");
     if(!Dirs.Add(rel)) throw new IOException("路径重名");
-    Read(sub,rel+@"\");
+    Read(sub,rel+@"\",stop);
    }else{
     var fi=(FileInfo)f;
     Files.Add(rel,fi);Size+=fi.Length;
@@ -61,19 +63,30 @@ partial class Engine(string[]? roots=null) {
   return true;
  }
  static IEnumerable<DirectoryInfo> Direct(string dir)=>new DirectoryInfo(dir).EnumerateDirectories().Where(x=>(x.Attributes&FileAttributes.ReparsePoint)==0);
- static string Digest(FileInfo file) {
+ internal static string Digest(FileInfo file,CancellationToken stop=default) {
   using var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.SequentialScan);
   if(stream.Length!=file.Length)throw new IOException("大小有变动");
-  return Convert.ToHexString(SHA256.HashData(stream));
- }
- static string Fingerprint(Tree t,string rel,out long bytes,bool content) {
+  if(!stop.CanBeCanceled)return Convert.ToHexString(SHA256.HashData(stream));
   using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-  if(t.Files.TryGetValue(rel,out var single)){bytes=single.Length;return content?Digest(single):$"{single.Length}/{single.LastWriteTimeUtc.Ticks}";}
+  var buffer=System.Buffers.ArrayPool<byte>.Shared.Rent(262144);
+  try{
+   int n;
+   while((n=stream.Read(buffer,0,buffer.Length))>0){
+    stop.ThrowIfCancellationRequested();
+    hash.AppendData(buffer,0,n);
+   }
+   return Convert.ToHexString(hash.GetHashAndReset());
+  }finally{System.Buffers.ArrayPool<byte>.Shared.Return(buffer);}
+ }
+ static string Fingerprint(Tree t,string rel,out long bytes,bool content,CancellationToken stop=default) {
+  using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+  if(t.Files.TryGetValue(rel,out var single)){bytes=single.Length;return content?Digest(single,stop):$"{single.Length}/{single.LastWriteTimeUtc.Ticks}";}
   bytes=0;
   var members=Path.GetFileName(rel)=="__pycache__"?t.PyFiles(rel).AsEnumerable():t.Files.Where(x=>x.Key.Equals(rel,StringComparison.OrdinalIgnoreCase)||x.Key.StartsWith(rel+@"\",StringComparison.OrdinalIgnoreCase));
   foreach(var (p,f) in members.OrderBy(x=>x.Key,StringComparer.Ordinal)){
    bytes+=f.Length;
-   string token=content?Digest(f):f.LastWriteTimeUtc.Ticks.ToString();
+   stop.ThrowIfCancellationRequested();
+   string token=content?Digest(f,stop):f.LastWriteTimeUtc.Ticks.ToString();
    hash.AppendData(System.Text.Encoding.UTF8.GetBytes($"{p}|{f.Length}|{token}\n"));
   }
   return Convert.ToHexString(hash.GetHashAndReset());
@@ -161,7 +174,25 @@ partial class Engine(string[]? roots=null) {
  }
  record Unit(Tree T,DateTime Day,string Key,int Priority);
  static string? RelTarget(string file,string root)=>In(file,root)?Path.GetRelativePath(root,file):null;
- public Result Scan(Options cfg,Review mode=default){
+ public Result Scan(Options cfg,Review mode=default,CancellationToken stop=default,
+  ScanIndex? previous=null,ScanIndex? next=null,Action<string>? progress=null)
+  =>Inspect(cfg,mode,stop,previous,next,progress,null);
+
+ // A selection narrows enumeration only. Roots, rules, recipients and signatures
+ // still come from the live filesystem, never from the saved preview.
+ Result Inspect(Options cfg,Review mode,CancellationToken stop,ScanIndex? previous,ScanIndex? next,
+                Action<string>? progress,Item[]? selection){
+  stop.ThrowIfCancellationRequested();
+  var relevant=selection?.SelectMany(i=>new[]{i.Full,i.Keeper}).OfType<string>().ToHashSet(CI);
+  var workKeys=new HashSet<string>(CI);
+  if(relevant!=null){
+   foreach(var path in relevant){
+    for(var d=new DirectoryInfo(path);d?.Parent?.Parent!=null;d=d.Parent)
+     if(CI.Equals(d.Name,"work"))workKeys.Add(Path.Combine(d.Parent.Parent.Name,d.Parent.Name));
+   }
+  }
+  bool Wanted(string p)=>relevant==null||relevant.Contains(p);
+  progress?.Invoke("读取目录");
   cfg.Validate();var result=new Result();
 #if DEBUG
   var sw=Stopwatch.StartNew();
@@ -183,19 +214,23 @@ partial class Engine(string[]? roots=null) {
      var datePath=Paths.Physical(d.FullName);
      if(datePath==null||Paths.Danger(datePath)||Path.GetFileName(datePath)!=d.Name||!seen.Add(datePath))continue;
      foreach(var chat in Direct(datePath)){
+      stop.ThrowIfCancellationRequested();
+      if(relevant!=null&&!workKeys.Contains(Path.Combine(d.Name,chat.Name)))continue;
       var w=Path.Combine(chat.FullName,"work");
       if(!Directory.Exists(w)||chat.Name.StartsWith('.')||Guard(chat.Name))continue;
       try{
        if(!Safe(w)){result.Skip(w);continue;}
-       var t=new Tree(w);t.Read(new DirectoryInfo(w));
+       var t=new Tree(w);t.Read(new DirectoryInfo(w),stop:stop);
        result.Count++;result.Total+=t.Size;result.Folders.Add(new(w,t.Size));
        if(t.Size>0)units.Add(new(t,day,d.Name+@"\"+chat.Name,pri));
-      }catch(Exception e){result.Skip(w+" · "+e.Message);}
+      }catch(Exception e)when(e is not OperationCanceledException){result.Skip(w+" · "+e.Message);}
      }
     }
-   }catch(Exception e){result.Skip(root+" · "+e.Message);}
+   }catch(Exception e)when(e is not OperationCanceledException){result.Skip(root+" · "+e.Message);}
   }
   Note("trees");
+  stop.ThrowIfCancellationRequested();
+  progress?.Invoke("检查类型");
   var keep=new HashSet<string>(CI);
   var taken=new HashSet<string>(CI);
   var dirs=new HashSet<string>(CI);
@@ -206,12 +241,13 @@ partial class Engine(string[]? roots=null) {
     if(dirs.Contains(dir)||keep.Contains(dir))return true;
    return false;
   }
-  void Add(Unit u,string rel,string id,string? keeper=null,bool digest=false){
+  void Add(Unit u,string rel,string id,string? keeper=null,bool digest=false,string? knownHash=null){
    Tree t=u.T;string path=Path.Combine(t.Path,rel);
    if(Guard(rel)||Covered(path)||!Due(cfg,mode,id,t,u.Day))return;
    bool folder=t.Dirs.Contains(rel);
    if(path.Length>=248||(folder&&(id=="py"?t.PyFiles(rel).Any(f=>f.Value.FullName.Length>=248):t.Files.Any(f=>f.Value.FullName.Length>=248&&In(f.Key,rel))))){result.Skip("路径过长 "+path);return;}
-   var sig=Fingerprint(t,rel,out long len,digest);
+   long len=knownHash==null?0:t.Files[rel].Length;
+   var sig=knownHash??Fingerprint(t,rel,out len,digest,stop);
    if(len==0)return;
    result.Items.Add(new(path,id,len,sig,keeper));taken.Add(path);
    if(folder)dirs.Add(path);
@@ -224,14 +260,14 @@ partial class Engine(string[]? roots=null) {
     try{
      void Copy(string rel,string id){
       string kp=Path.Combine(src.Path,rel),fp=Path.Combine(t.Path,rel);
-      if(Fingerprint(t,rel,out _,true)!=Fingerprint(src,rel,out _,true))return;
+      if(Fingerprint(t,rel,out _,true,stop)!=Fingerprint(src,rel,out _,true,stop))return;
       keep.Add(kp);
       if(Due(cfg,mode,id,src,main.Day))Add(u,rel,id,kp,true);
       locks.Add(kp);locks.Add(fp);
      }
      if(Frames(t)&&Frames(src))Copy("frames","dframes");
      foreach(var p in t.Files.Keys.Where(k=>Audio(t,k)&&Audio(src,k)))Copy(p,"dpcm");
-    }catch(Exception e){result.Skip(t.Path+" · "+e.Message);}
+    }catch(Exception e)when(e is not OperationCanceledException){result.Skip(t.Path+" · "+e.Message);}
    }
   }
   Note("pairs");
@@ -239,10 +275,13 @@ partial class Engine(string[]? roots=null) {
   var archiveList=new List<(Unit u,string rel,FileInfo file)>();
   var allParts=new List<(Unit u,string rel,FileInfo file)>();
   var big=new List<FileInfo>();
+  bool checkDownloads=mode.Manual&&mode.Downloads&&Fits(cfg,mode,"parts");
   foreach(var u in units){
+   stop.ThrowIfCancellationRequested();
    var t=u.T;
    try{
     foreach(var dir in t.Dirs.OrderBy(x=>x.Length)){
+     stop.ThrowIfCancellationRequested();
      if(!Regex.IsMatch(Path.GetFileName(dir),@"^(node_modules|__pycache__|npm-cache|webpack|frames?|extracted_frames|video_frames|frames_\w+|抽帧|帧图)$",RegexOptions.IgnoreCase))continue;
      if(Guard(dir)||Covered(Path.Combine(t.Path,dir))||locks.Contains(Path.Combine(t.Path,dir)))continue;
      var name=Path.GetFileName(dir);
@@ -253,42 +292,61 @@ partial class Engine(string[]? roots=null) {
      else if(mode.Manual&&!dir.Split('\\').Any(d=>d is "node_modules" or "skills" or "site-packages" or "vendor")&&IsFrameSet(t,dir))Add(u,dir,"frames",null,true);
     }
     foreach(var (p,f) in t.Files){
+     stop.ThrowIfCancellationRequested();
      if(f.Length<=0||Guard(p)||Library(p)||locks.Contains(f.FullName)||Covered(f.FullName))continue;
-     if(mode.Manual&&mode.Downloads&&PartInfo(p)!=null){allParts.Add((u,p,f));continue;}
-     if(mode.Manual&&mode.Downloads&&f.Length>=1024)big.Add(f);
+     if(mode.Manual&&mode.Downloads&&PartInfo(p)!=null){if(checkDownloads)allParts.Add((u,p,f));continue;}
+     if(checkDownloads&&f.Length>=1024)big.Add(f);
      if(mode.Manual&&IsArchive(p)){archiveList.Add((u,p,f));continue;}
      if(TempKind(t,p) is string kind){Add(u,p,kind);continue;}
      if(!mode.Manual||!Eligible(p))continue;
      var dup=IsModel(p)?"model":"duplicate";
-     if(Fits(cfg,mode,dup))potential.Add((u,p,f,dup));
+     if(Wanted(f.FullName)&&Fits(cfg,mode,dup))potential.Add((u,p,f,dup));
     }
-   }catch(Exception e){result.Skip(t.Path+" · "+e.Message);}
+   }catch(Exception e)when(e is not OperationCanceledException){result.Skip(t.Path+" · "+e.Message);}
   }
   Note($"examined files {potential.Count} dup candidates");
   if(mode.Manual){
-   if(mode.Downloads&&Fits(cfg,mode,"parts"))CheckParts(allParts,big,keep,taken,cfg,mode,result);
+   if(checkDownloads)CheckParts(allParts,big,keep,taken,cfg,mode,result,stop);
    foreach(var (u,rel,f) in archiveList){
     if(!Due(cfg,mode,"archive",u.T,u.Day)||Covered(f.FullName))continue;
     try{
-     var dest=Expanded(f.FullName);
+     var dest=Expanded(f.FullName,stop);
      if(dest!=null&&!taken.Any(p=>In(p,dest))){Add(u,rel,"archive",dest,true);keep.Add(dest);}
-    }catch(Exception ex){result.Skip(f.FullName+" · "+ex.Message);}
+    }catch(Exception ex)when(ex is not OperationCanceledException){result.Skip(f.FullName+" · "+ex.Message);}
    }
    Note("archives");
-   foreach(var sizeGroup in potential.Where(x=>!Covered(x.file.FullName)&&x.file.FullName.Length<248).GroupBy(x=>(x.id,x.file.Length)).Where(g=>g.Count()>1)){
+   progress?.Invoke("比对副本");
+   // Bound disk traffic and preserve the original priority order regardless of completion order.
+   var groups=potential.Where(x=>!Covered(x.file.FullName)&&x.file.FullName.Length<248)
+     .GroupBy(x=>(x.id,x.file.Length)).Where(g=>g.Count()>1)
+     .Select(g=>g.OrderBy(x=>x.u.Priority).ThenBy(x=>x.file.CreationTimeUtc).ThenBy(x=>x.file.FullName,CI).ToArray())
+     .Select(g=>(files:g,last:Array.FindLastIndex(g,x=>Due(cfg,mode,x.id,x.u.T,x.u.Day))))
+     .Where(g=>g.last>0).ToList();
+   var hashes=new System.Collections.Concurrent.ConcurrentDictionary<string,string>(CI);
+   var errors=new System.Collections.Concurrent.ConcurrentQueue<string>();
+   var options=new ParallelOptions{MaxDegreeOfParallelism=next==null?1:3,CancellationToken=stop};
+   Parallel.ForEach(groups.SelectMany(g=>g.files.Take(g.last+1)),options,x=>{
+    var file=x.file;
+    try{
+     if(SingleLink(file.FullName))hashes[file.FullName]=next?.Get(file,previous,stop)??Digest(file,stop);
+    }catch(Exception ex)when(ex is not OperationCanceledException){errors.Enqueue(file.FullName+" · "+ex.Message);}
+   });
+   foreach(var message in errors)result.Skip(message);
+   foreach(var (files,last) in groups){
+    stop.ThrowIfCancellationRequested();
     var first=new Dictionary<string,string>();
-    foreach(var (u,rel,f,id) in sizeGroup.OrderBy(x=>x.u.Priority).ThenBy(x=>x.file.CreationTimeUtc).ThenBy(x=>x.file.FullName,CI)){
-     try{
-      if(!SingleLink(f.FullName))continue;
-      var hash=Digest(f);
-      if(first.TryGetValue(hash,out var master))Add(u,rel,id,master,true);
-      else first[hash]=f.FullName;
-     }catch(Exception ex){result.Skip(f.FullName+" · "+ex.Message);}
+    for(int j=0;j<=last;j++){
+     var (u,rel,f,id)=files[j];
+     if(!hashes.TryGetValue(f.FullName,out var hash))continue;
+     if(first.TryGetValue(hash,out var master))Add(u,rel,id,master,true,hash);
+     else first[hash]=f.FullName;
     }
    }
   }
   Note("dupes");
-  if(roots==null)AppScan(cfg,mode,result);
+  stop.ThrowIfCancellationRequested();
+  if(roots==null)AppScan(cfg,mode,result,stop,relevant);
+  stop.ThrowIfCancellationRequested();
   Note($"complete {result.Items.Count} candidates");
   return result;
  }
@@ -298,18 +356,20 @@ partial class Engine(string[]? roots=null) {
   if(id=="appmeta")return t.Dirs.Count==0&&t.Files.Keys.All(k=>Match(k,@"[a-fA-F0-9]{12,128}\.json"));
   return t.Dirs.All(d=>Match(d,@"(?:(?:js|wasm)\\)?index-dir|js|wasm"))&&t.Files.Keys.All(k=>Match(Path.GetFileName(k),@"index|the-real-index|temp-index|journal\.baj|snapshot\.baf|data_[0-9]+|f_[0-9a-f]+|[a-f0-9]{16}_[0-9s]+|[a-f0-9]{16}_s"));
  }
- static void AppScan(Options o,Review mode,Result r){
+ static void AppScan(Options o,Review mode,Result r,CancellationToken stop,HashSet<string>? relevant){
   r.AppBusy=Paths.CodexOpen();
   foreach(var (full,id) in Paths.Caches(r.Locations)){
    try{
-    var t=new Tree(full);t.Read(new DirectoryInfo(full));
+    stop.ThrowIfCancellationRequested();
+    if(relevant!=null&&!relevant.Contains(full))continue;
+    var t=new Tree(full);t.Read(new DirectoryInfo(full),stop:stop);
     if(t.Size==0)continue;
     r.CacheSizes[full]=t.Size;r.AppSize+=t.Size;r.Total+=t.Size;r.Count++;
     r.Folders.Add(new(full,t.Size,t.Latest.ToLocalTime().ToString("yyyy-MM-dd")));
     if(!Fits(o,mode,id)||r.AppBusy||!CacheShape(t,id)||(!mode.IgnoreAge&&t.Latest>DateTime.UtcNow.AddDays(-o.CacheDays)))continue;
     if(t.Files.Values.Any(f=>f.FullName.Length>=248))continue;
     r.Items.Add(new(full,id,t.Size,DirectorySignature(t)));
-   }catch(Exception e){r.Skip(full+" · "+e.Message);}
+   }catch(Exception e)when(e is not OperationCanceledException){r.Skip(full+" · "+e.Message);}
   }
  }
  static string DirectorySignature(Tree t){
@@ -321,7 +381,9 @@ partial class Engine(string[]? roots=null) {
  public (int count,long sum) Clean(Options cfg,IEnumerable<Item> selected,Action<string> log,Review mode=default,CancellationToken stop=default){
   var pending=selected.Distinct().ToArray();
   if(pending.Length==0||stop.IsCancellationRequested)return (0,0);
-  var valid=Scan(cfg,mode).Items.ToHashSet();
+  HashSet<Item> valid;
+  try{valid=Inspect(cfg,mode,stop,null,null,null,pending).Items.ToHashSet();}
+  catch(OperationCanceledException)when(stop.IsCancellationRequested){return (0,0);}
   int count=0;long sum=0;
   foreach(var item in pending){
    if(stop.IsCancellationRequested)break;

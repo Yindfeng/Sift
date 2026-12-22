@@ -15,15 +15,16 @@ partial class Engine {
   return GetFileInformationByHandle(f,out var b)&&b.links==1;
  }
  static bool IsArchive(string p)=>Regex.IsMatch(p,@"\.(?:zip|tar|tgz|tar\.gz)$",RegexOptions.IgnoreCase);
- static bool Same(Stream from,Stream to,long length,byte[] a,byte[] b){
+ static bool Same(Stream from,Stream to,long length,byte[] a,byte[] b,CancellationToken stop=default){
   for(long left=length;left>0;){
+   stop.ThrowIfCancellationRequested();
    int n=(int)Math.Min(left,a.Length);from.ReadExactly(a,0,n);to.ReadExactly(b,0,n);
    if(!a.AsSpan(0,n).SequenceEqual(b.AsSpan(0,n)))return false;
    left-=n;
   }
   return true;
  }
- static string? Expanded(string p){
+ static string? Expanded(string p,CancellationToken stop=default){
   var f=new FileInfo(p);
   if(!Safe(f.DirectoryName!)||!SingleLink(p)||f.Length>4L*1024*1024*1024)return null;
   var stem=Regex.Replace(f.Name,@"\.(?:zip|tar|tgz|tar\.gz)$","",RegexOptions.IgnoreCase);
@@ -45,7 +46,7 @@ partial class Engine {
    var target=new FileInfo(file);
    if(!target.Exists||target.Length!=length||(target.Attributes&(FileAttributes.Offline|FileAttributes.ReparsePoint))!=0)return false;
    using var local=target.OpenRead();using var part=data();
-   return Same(part,local,length,a,b)&&part.ReadByte()==-1;
+   return Same(part,local,length,a,b,stop)&&part.ReadByte()==-1;
   }
   using var file=f.OpenRead();
   if(p.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)){
@@ -69,18 +70,20 @@ partial class Engine {
   if(!m.Success)return null;
   return m.Groups[1].Success?("",long.Parse(m.Groups[2].Value),true):(m.Groups[3].Value,long.Parse(m.Groups[4].Value),false);
  }
- static bool ComparePart(string file,FileStream src,long start,byte[] a,byte[] b){
+ static bool ComparePart(string file,FileStream src,long start,byte[] a,byte[] b,CancellationToken stop=default){
   var f=new FileInfo(file);
   if(!Safe(f.DirectoryName!)||f.FullName.Length>=248||!f.Exists||!Available(f)||!SingleLink(file)||f.Length<=0||start<0||start>src.Length-f.Length||f.Length==src.Length)return false;
   using var fs=f.OpenRead();src.Position=start;
-  return Same(fs,src,f.Length,a,b);
+  return Same(fs,src,f.Length,a,b,stop);
  }
- static void CheckParts(List<(Unit u,string rel,FileInfo file)> parts,List<FileInfo> big,HashSet<string> keep,HashSet<string> taken,Options cfg,Review mode,Result result){
+ static void CheckParts(List<(Unit u,string rel,FileInfo file)> parts,List<FileInfo> big,HashSet<string> keep,HashSet<string> taken,Options cfg,Review mode,Result result,CancellationToken stop){
   if(parts.Count==0)return;
-  var sources=cfg.Packages.Where(p=>Paths.IsLocal(p)&&File.Exists(p)).Select(p=>new FileInfo(p)).Concat(big).Where(f=>!taken.Contains(f.FullName)&&Safe(f.DirectoryName!)&&(f.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))==0).DistinctBy(f=>f.FullName,CI).ToArray();
+  // Filter by size and name before walking each source file’s parent directories.
+  var sources=cfg.Packages.Where(p=>Paths.IsLocal(p)&&File.Exists(p)).Select(p=>new FileInfo(p)).Concat(big).Where(f=>!taken.Contains(f.FullName)&&(f.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))==0).DistinctBy(f=>f.FullName,CI).ToArray();
   var a=new byte[262144];var b=new byte[a.Length];
   foreach(var group in parts.GroupBy(x=>(x.file.DirectoryName,PartInfo(x.rel)!.Value.prefix))){
    try{
+    stop.ThrowIfCancellationRequested();
     var rows=group.OrderBy(x=>PartInfo(x.rel)!.Value.n).ToArray();
     if(!Due(cfg,mode,"parts",rows[0].u.T,rows[0].u.Day))continue;
     bool offsets=group.Key.prefix=="";
@@ -90,18 +93,19 @@ partial class Engine {
     if(paths.Any(p=>p.Contains('|')||keep.Contains(p)))continue;
     long sum=rows.Sum(x=>x.file.Length);
     long min=offsets?rows.Max(x=>PartInfo(x.rel)!.Value.n+x.file.Length):sum;
-    foreach(var src in sources.Where(f=>offsets?f.Length>=min:f.Length==sum&&CI.Equals(f.Name,group.Key.prefix)).OrderBy(f=>f.Length).Take(64)){
+    foreach(var src in sources.Where(f=>offsets?f.Length>=min:f.Length==sum&&CI.Equals(f.Name,group.Key.prefix)).OrderBy(f=>f.Length).Where(f=>Safe(f.DirectoryName!)).Take(64)){
+     stop.ThrowIfCancellationRequested();
      if(paths.Any(p=>CI.Equals(p,src.FullName)))continue;
      using var stream=src.OpenRead();long cursor=0;bool ok=true;
      foreach(var x in rows){
-      if(!ComparePart(x.file.FullName,stream,offsets?PartInfo(x.rel)!.Value.n:cursor,a,b)){ok=false;break;}
+      if(!ComparePart(x.file.FullName,stream,offsets?PartInfo(x.rel)!.Value.n:cursor,a,b,stop)){ok=false;break;}
       cursor+=x.file.Length;
      }
      if(!ok)continue;
      keep.Add(src.FullName);
-     result.Items.Add(new(group.Key.DirectoryName!,"parts",sum,Digest(src),src.FullName,string.Join('|',paths)));break;
+     result.Items.Add(new(group.Key.DirectoryName!,"parts",sum,Digest(src,stop),src.FullName,string.Join('|',paths)));break;
     }
-   }catch(Exception ex){result.Skip("分片 · "+ex.Message);}
+   }catch(Exception ex)when(ex is not OperationCanceledException){result.Skip("分片 · "+ex.Message);}
   }
  }
  static long MoveParts(Item i,Action<string> log,CancellationToken stop){

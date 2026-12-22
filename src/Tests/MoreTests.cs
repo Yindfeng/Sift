@@ -25,6 +25,31 @@ static class MoreTests {
   var cfg=new Options{Packages=[reference]};
   var manual=new Review(true,true);
   var found=eg.Scan(cfg,manual);
+  var index=new ScanIndex();
+  var first=eg.Scan(cfg,manual,next:index);
+  var file=Path.Combine(root,"test-preview.json");
+  new ScanSnapshot("demo",DateTime.Now,first,index).Save(default,file);
+  var saved=ScanSnapshot.Load("demo",file);
+  check(saved!=null&&saved.Report.Items.SequenceEqual(found.Items)&&saved.Index.Entries.Count>0,"preview round trip");
+  check(ScanSnapshot.Load("different",file)==null,"discard preview after configuration or root changes");
+  File.WriteAllText(file,"{invalid");
+  check(ScanSnapshot.Load("demo",file)==null,"ignore interrupted cache writes");
+  var warm=eg.Scan(cfg,manual,previous:saved!.Index,next:new());
+  check(warm.Items.SequenceEqual(found.Items),"warm and cold candidates match");
+  var copy=warm.Items.Single(i=>i.Id=="duplicate");
+  var stamp=File.GetLastWriteTimeUtc(copy.Full);
+  File.WriteAllText(copy.Full,"newData!");
+  File.SetLastWriteTimeUtc(copy.Full,stamp.AddSeconds(3));
+  check(!eg.Scan(cfg,manual,previous:index,next:new()).Items.Contains(copy),"changed file invalidates digest");
+  File.SetLastWriteTimeUtc(copy.Full,stamp);
+  check(eg.Clean(cfg,[copy],log.WriteLine,manual).count==0&&File.Exists(copy.Full),"clean ignores stale digest even for same size and timestamp");
+  File.WriteAllText(copy.Full,"sameFile");
+  using(var cancel=new CancellationTokenSource()){
+   bool stopped=false;
+   try{eg.Scan(cfg,manual,cancel.Token,progress:_=>cancel.Cancel());}
+   catch(OperationCanceledException){stopped=true;}
+   check(stopped,"cancel scan without publishing partial results");
+  }
   foreach(var item in found.Items)log.WriteLine(item.Id+" "+item.Full);
   var ids=new[]{"frames","png","jpg","wav","mp3","pcm","video","fflog","node","py","model","duplicate","archive","parts"};
   foreach(string id in ids){
