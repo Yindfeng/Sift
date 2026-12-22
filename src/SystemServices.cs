@@ -25,18 +25,27 @@ public class ProgressGuard:IProgressGuard {
  public void PreNewItem(uint flags,IntPtr folder,IntPtr name){} public void PostNewItem(uint flags,IntPtr folder,IntPtr name,IntPtr template,uint attr,int result,IntPtr dest){}
  public void UpdateProgress(uint total,uint sofar){} public void ResetTimer(){} public void PauseTimer(){} public void ResumeTimer(){}
 }
-static class Recycle {
+sealed class Recycle {
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
  static extern bool GetVolumeNameForVolumeMountPoint(string mount,System.Text.StringBuilder buffer,uint cap);
  [StructLayout(LayoutKind.Sequential)] struct BinInfo {public uint length;public long bytes,items;}
  [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern int SHQueryRecycleBin(string volume,ref BinInfo info);
- static void CheckBin(string p,long size){
+ // SHQueryRecycleBin enumerates an entire volume. Only reuse its success within this
+ // cleanup, for a short bounded interval. Every move still checks current policy and flags.
+ readonly Dictionary<string,(long expires,int remaining)> checkedVolumes=new(StringComparer.OrdinalIgnoreCase);
+ internal void CheckBin(string p,long size){
   var volume=new System.Text.StringBuilder(100);
   if(!GetVolumeNameForVolumeMountPoint(Path.GetPathRoot(p)!,volume,100))throw new IOException("卷信息不可用");
   var id=volume.ToString().Split('{')[1].Split('}')[0];
   using var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{"+id+"}");
+  if(key?.GetValue("NukeOnDelete") is int flag&&flag!=0 || key?.GetValue("MaxCapacity") is int cap&&size>=(long)cap*1024*1024/2)throw new IOException("回收站未开启或容量不足");
+  if(checkedVolumes.TryGetValue(id,out var check)&&check.expires>Environment.TickCount64&&check.remaining>0){
+   checkedVolumes[id]=(check.expires,check.remaining-1);
+   return;
+  }
   var info=new BinInfo{length=(uint)Marshal.SizeOf<BinInfo>()};
-  if(key?.GetValue("NukeOnDelete") is int flag&&flag!=0 || key?.GetValue("MaxCapacity") is int cap&&size>=(long)cap*1024*1024/2 || SHQueryRecycleBin(Path.GetPathRoot(p)!,ref info)<0)throw new IOException("回收站未开启、容量不足或设置无法确认");
+  if(SHQueryRecycleBin(Path.GetPathRoot(p)!,ref info)<0)throw new IOException("无法确认回收站状态");
+  checkedVolumes[id]=(Environment.TickCount64+4000,31);
  }
  [ComImport,Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
  interface IShellItem {}
@@ -50,7 +59,7 @@ static class Recycle {
   void DeleteItems();void NewItem();void PerformOperations();
   void GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)]out bool aborted);
  }
- public static void Send(string p,long size){
+ public void Send(string p,long size,CancellationToken stop){
   CheckBin(p,size);
   if(new DriveInfo(Path.GetPathRoot(p)!).DriveType!=DriveType.Fixed)throw new IOException("仅允许本地固定盘");
   Guid iid=new("43826d1e-e718-42ee-bc55-a1e261c37bfe");
@@ -59,7 +68,7 @@ static class Recycle {
   try{
    // FOFX_RECYCLEONDELETE, FOFX_EARLYFAILURE, FOFX_ADDUNDORECORD, FOF_NOERRORUI, FOF_SILENT, FOF_NOCONFIRMATION.
    op.SetOperationFlags(0x80000|0x100000|0x20000000|0x400|4|16|0x40|0x2000);
-   var guard=new ProgressGuard();op.DeleteItem(item,guard); op.PerformOperations(); op.GetAnyOperationsAborted(out bool aborted);
+   var guard=new ProgressGuard();op.DeleteItem(item,guard);stop.ThrowIfCancellationRequested();op.PerformOperations(); op.GetAnyOperationsAborted(out bool aborted);
    if(aborted||!guard.Recycled||Path.Exists(p))throw new IOException("回收站未接收该项");
   }finally{Marshal.FinalReleaseComObject(op);Marshal.FinalReleaseComObject(item);}
  }

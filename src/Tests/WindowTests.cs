@@ -65,6 +65,14 @@ public partial class Desk {
     Check(d.scanning!=null,"superseded scan cannot reset newer controls");
     d.CancelScan();await newer;
     d.scanGate.Release();
+    using(var clean=new CancellationTokenSource()){
+     d.cleaning=clean;d.Busy(true);
+     d.ShowCleanupProgress(new CleanupStep(2,100,"核验",a,1000,4000));
+     Check(d.Status.Text.Contains("2/100")&&d.Status.Text.Contains("npm")&&d.ScanBtn.IsEnabled,"live cleanup progress");
+     Click(d.ScanBtn);
+     Check(clean.IsCancellationRequested&&!d.exit.IsCancellationRequested&&!d.ScanBtn.IsEnabled,"stop cleanup without exit");
+     d.cleaning=null;d.Busy(false);
+    }
     _=d.Scan();
     Click(d.CloseButton);
     Check(!d.IsVisible&&d.exit.IsCancellationRequested&&!d.tray!.Visible,"close exits even while scanning");

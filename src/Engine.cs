@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using System.Globalization;
 namespace Sift;
 
+record CleanupStep(int Position,int Total,string Phase,Item? Entry=null,int Checked=0,int Files=0);
 class Result {
  public List<FolderReading> Folders=new();
  public int Count,Skipped;
@@ -378,54 +379,83 @@ partial class Engine(string[]? roots=null) {
   return Convert.ToHexString(sha.GetHashAndReset());
  }
  // Only a fresh scan can supply paths. An installation folder or protected origin is never passed to the shell.
- public (int count,long sum) Clean(Options cfg,IEnumerable<Item> selected,Action<string> log,Review mode=default,CancellationToken stop=default){
+ public (int count,long sum) Clean(Options cfg,IEnumerable<Item> selected,Action<string> log,Review mode=default,CancellationToken stop=default,Action<CleanupStep>? progress=null){
   var pending=selected.Distinct().ToArray();
   if(pending.Length==0||stop.IsCancellationRequested)return (0,0);
+  var bin=new Recycle();
+  progress?.Invoke(new(0,pending.Length,"检查范围"));
   HashSet<Item> valid;
-  try{valid=Inspect(cfg,mode,stop,null,null,null,pending).Items.ToHashSet();}
+  try{valid=Inspect(cfg,mode,stop,null,null,phase=>progress?.Invoke(new(0,pending.Length,phase)),pending).Items.ToHashSet();}
   catch(OperationCanceledException)when(stop.IsCancellationRequested){return (0,0);}
   int count=0;long sum=0;
+  int position=0;
   foreach(var item in pending){
+   position++;
+   void Report(string phase,int filesDone=0,int fileCount=0)=>progress?.Invoke(new(position,pending.Length,phase,item,filesDone,fileCount));
    if(stop.IsCancellationRequested)break;
    try{
+    Report("核验");
     if(!valid.Contains(item)||!Fits(cfg,mode,item.Id)){log("已跳过变动项 "+item.Full);continue;}
     if(item.Id=="parts"){
-     long n=MoveParts(item,log,stop);sum+=n;if(n==item.Bytes)count++;continue;
+     long n=MoveParts(item,log,stop,bin);sum+=n;if(n==item.Bytes){count++;Report("已回收");}continue;
     }
-    if(!ValidateAgain(item)){log("已跳过变动项 "+item.Full);continue;}
+    if(!ValidateAgain(item,stop,(done,total)=>Report("核验",done,total))){log("已跳过变动项 "+item.Full);continue;}
+    if(stop.IsCancellationRequested)break;
+    Report("移入回收站");
+    if(stop.IsCancellationRequested)break;
     log("准备移至回收站 "+item.Full);
     if(stop.IsCancellationRequested)break;
-    Recycle.Send(item.Full,item.Bytes);
-    count++;sum+=item.Bytes;
+    bin.Send(item.Full,item.Bytes,stop);
+    count++;sum+=item.Bytes;Report("已回收");
     log($"已移入回收站  {item.Size}  {item.Full}"+(item.Keeper!=null?"  保留 "+item.Keeper:""));
-   }catch(Exception e){log("未完成 "+item.Full+"  "+e.Message);}
+   }catch(OperationCanceledException)when(stop.IsCancellationRequested){break;}
+   catch(Exception e){log("未完成 "+item.Full+"  "+e.Message);}
   }
   return(count,sum);
  }
- static bool ValidateAgain(Item item){
+ static bool CheckFiles(FileInfo[] files,CancellationToken stop,Action<int,int> report){
+  if(files.Length<512){
+   for(int i=0;i<files.Length;i++){
+    stop.ThrowIfCancellationRequested();
+    if(files.Length>=64&&i%64==0)report(i,files.Length);
+    if(!Available(files[i]))return false;
+   }
+   return true;
+  }
+  int done=0;
+  report(0,files.Length);
+  var options=new ParallelOptions{CancellationToken=stop,MaxDegreeOfParallelism=4};
+  var loop=Parallel.ForEach(files,options,(file,state)=>{
+   if(!Available(file)){state.Stop();return;}
+   int n=Interlocked.Increment(ref done);
+   if(n%128==0||n==files.Length)report(n,files.Length);
+  });
+  return loop.IsCompleted&&done==files.Length;
+ }
+ static bool ValidateAgain(Item item,CancellationToken stop,Action<int,int> report){
   if(item.Members!=null||item.Full.Length>=248)return false;
   if(item.Id.StartsWith("app")){
    if(Paths.CodexOpen()||!Safe(item.Full))return false;
-   var a=new Tree(item.Full);a.Read(new DirectoryInfo(item.Full));
+   var a=new Tree(item.Full);a.Read(new DirectoryInfo(item.Full),stop:stop);
    if(a.Size!=item.Bytes||!CacheShape(a,item.Id)||DirectorySignature(a)!=item.Signature)return false;
-   return a.Files.Values.All(Available)&&!Paths.CodexOpen();
+   return CheckFiles(a.Files.Values.ToArray(),stop,report)&&!Paths.CodexOpen();
   }
   var file=new FileInfo(item.Full);
   if(file.Exists){
    if(!Safe(file.DirectoryName!)||!Available(file)||file.Length!=item.Bytes)return false;
    if(item.Id is "model" or "duplicate" or "dpcm" or "archive"){
-    if(Digest(file)!=item.Signature||item.Keeper==null)return false;
-    if(item.Id=="archive")return Expanded(item.Full)==item.Keeper;
+    if(Digest(file,stop)!=item.Signature||item.Keeper==null)return false;
+    if(item.Id=="archive")return Expanded(item.Full,stop)==item.Keeper;
     var original=new FileInfo(item.Keeper);
-    if(!original.Exists||!Safe(original.DirectoryName!)||(original.Attributes&FileAttributes.ReparsePoint)!=0||original.Length!=file.Length||Digest(original)!=item.Signature)return false;
+    if(!original.Exists||!Safe(original.DirectoryName!)||(original.Attributes&FileAttributes.ReparsePoint)!=0||original.Length!=file.Length||Digest(original,stop)!=item.Signature)return false;
     return file.Length>0;
    }
    return $"{file.Length}/{file.LastWriteTimeUtc.Ticks}"==item.Signature;
   }
   if(!Safe(item.Full))return false;
   if(item.Id=="py"){
-   var pt=new Tree(item.Full);pt.Read(new DirectoryInfo(item.Full));
-   if(pt.Dirs.Count!=0||pt.Files.Count==0||pt.Size!=item.Bytes||pt.Files.Values.Any(f=>!Available(f)))return false;
+   var pt=new Tree(item.Full);pt.Read(new DirectoryInfo(item.Full),stop:stop);
+   if(pt.Dirs.Count!=0||pt.Files.Count==0||pt.Size!=item.Bytes||!CheckFiles(pt.Files.Values.ToArray(),stop,report))return false;
    var path=new DirectoryInfo(item.Full);
    while(path.Name!="work")path=path.Parent??throw new IOException();
    var folder=Path.GetRelativePath(path.FullName,item.Full);
@@ -436,17 +466,41 @@ partial class Engine(string[]? roots=null) {
   string w=Path.GetDirectoryName(item.Full)!;
   while(!Path.GetFileName(w).Equals("work",StringComparison.OrdinalIgnoreCase))w=Path.GetDirectoryName(w)??throw new IOException();
   var rel=Path.GetRelativePath(w,item.Full);
-  var t=new Tree(w);t.Read(new DirectoryInfo(w));
+  // Re-read only the selected subtree. Keep relative paths identical to the scan,
+  // and include the sibling manifest and lock file needed to verify dependencies.
+  Tree ReadTarget(){
+   var tree=new Tree(w);
+   if(item.Id=="dframes")tree.Read(new DirectoryInfo(w),stop:stop);
+   else{
+    tree.Dirs.Add(rel);
+    tree.Read(new DirectoryInfo(item.Full),rel+Path.DirectorySeparatorChar,stop);
+    if(item.Id=="node"){
+     var parent=Path.GetDirectoryName(item.Full)!;
+     foreach(string name in new[]{"package.json","package-lock.json","yarn.lock","pnpm-lock.yaml","npm-shrinkwrap.json","bun.lock"}){
+      var f=new FileInfo(Path.Combine(parent,name));
+      if(f.Exists&&(f.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))==0)
+       tree.Files.Add(Path.GetRelativePath(w,f.FullName),f);
+     }
+    }
+   }
+   return tree;
+  }
+  var t=ReadTarget();
   if(item.Id=="frames"&&!IsFrameSet(t,rel)||item.Id=="node"&&!IsModules(t,rel)||item.Id=="py"&&!IsPy(t,rel))return false;
   if(item.Id is "npm" or "webpack"&&!IsCache(t,rel,item.Id=="npm"))return false;
-  if(Fingerprint(t,rel,out long n,item.Id is "frames" or "dframes")!=item.Signature||n!=item.Bytes)return false;
+  if(Fingerprint(t,rel,out long n,item.Id is "frames" or "dframes",stop)!=item.Signature||n!=item.Bytes)return false;
   if(item.Id=="dframes"){
    var dir=Path.GetDirectoryName(item.Keeper!)!;
    if(!Safe(dir))return false;
-   var src=new Tree(dir);src.Read(new DirectoryInfo(dir));
-   if(!Frames(t)||!Frames(src)||Fingerprint(src,rel,out _,true)!=item.Signature)return false;
+   var src=new Tree(dir);src.Read(new DirectoryInfo(dir),stop:stop);
+   if(!Frames(t)||!Frames(src)||Fingerprint(src,rel,out _,true,stop)!=item.Signature)return false;
   }
-  return t.Files.Where(f=>In(f.Key,rel)).All(f=>Available(f.Value));
+  var files=t.Files.Where(f=>In(f.Key,rel)).Select(f=>f.Value).ToArray();
+  if(!CheckFiles(files,stop,report)||!Safe(item.Full))return false;
+  if(files.Length<64)return true;
+  // An edit during a lengthy handle check invalidates the group.
+  var after=ReadTarget();
+  return t.Dirs.SetEquals(after.Dirs)&&DirectorySignature(t)==DirectorySignature(after);
  }
  static bool Available(FileInfo f){
   if(f.FullName.Length>=248||(f.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)return false;

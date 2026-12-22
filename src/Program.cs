@@ -149,7 +149,7 @@ public partial class Desk:Window {
   WindowState=WindowState.Minimized;
  }
  void Keys(object s,System.Windows.Input.KeyEventArgs e){
-  if(e.Key==System.Windows.Input.Key.Escape){if(Picker.IsOpen)Picker.IsOpen=false;else if(!HomePanel.IsVisible)Page(Back);else CancelScan();}
+  if(e.Key==System.Windows.Input.Key.Escape){if(Picker.IsOpen)Picker.IsOpen=false;else if(!HomePanel.IsVisible)Page(Back);else if(busy)StopCleaning();else CancelScan();}
   if(e.Key==System.Windows.Input.Key.F5&&!busy&&scanning==null&&HomePanel.IsVisible)_=Scan();
  }
  void GoSettings(object s,RoutedEventArgs e)=>Page(Setup);
@@ -157,7 +157,7 @@ public partial class Desk:Window {
  void Page(object s){
   bool home=s==Back;
   HomePanel.Visibility=Logo.Visibility=Status.Visibility=home?Visibility.Visible:Visibility.Collapsed;
-  ScanBtn.Visibility=home||scanning!=null?Visibility.Visible:Visibility.Collapsed;
+  ScanBtn.Visibility=home||busy||scanning!=null?Visibility.Visible:Visibility.Collapsed;
   Back.Visibility=home?Visibility.Collapsed:Visibility.Visible;
   RulesPanel.Visibility=s==Setup?Visibility.Visible:Visibility.Collapsed;
   LogPanel.Visibility=s==Journal?Visibility.Visible:Visibility.Collapsed;
@@ -229,7 +229,7 @@ public partial class Desk:Window {
   Activity.BeginAnimation(OpacityProperty,new DoubleAnimation(active?1:0,TimeSpan.FromMilliseconds(active?130:85)));
  }
  void Busy(bool b){
-  busy=b;ScanBtn.IsEnabled=SaveBtn.IsEnabled=Rows.IsEnabled=Immediate.IsEnabled=Fragments.IsEnabled=Queue.IsEnabled=Ranking.IsEnabled=ChartPanel.IsEnabled=!b;
+  busy=b;SaveBtn.IsEnabled=Rows.IsEnabled=Immediate.IsEnabled=Fragments.IsEnabled=Queue.IsEnabled=Ranking.IsEnabled=ChartPanel.IsEnabled=!b;
   TypeFilter.IsEnabled=!b;RefreshControls();
  }
  void Selected(object s,SelectionChangedEventArgs e){
@@ -294,24 +294,59 @@ public partial class Desk:Window {
   var picked=Rows.SelectedItems.Cast<Item>().ToArray();if(picked.Length==0)return;
   var details=string.Join("\n",picked.GroupBy(x=>x.Kind).Select(g=>$"{g.Key}   {Engine.Size(g.Sum(i=>i.Bytes))}"));
   if(MessageBox.Show(this,$"将所选 {picked.Length} 组（{Engine.Size(picked.Sum(x=>x.Bytes))}）移到回收站？\n\n{details}\n\n单份文件和依赖可能仍被项目引用。可从回收站还原。","确认清理",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
-  CancelScan();Busy(true);Status.Text="核验所选项…";
+  CancelScan();
+  using var active=CancellationTokenSource.CreateLinkedTokenSource(exit.Token);
+  cleaning=active;Busy(true);Status.Text="检查范围…";Status.ToolTip="Esc 停止清理";
+  var moved=new HashSet<Item>();
+  var cfg=opts;var mode=review;
   var source=new TaskCompletionSource<(int count,long sum)>(TaskCreationOptions.RunContinuationsAsynchronously);
-  // Keep an in-flight shell operation alive, but never start the next item after exit.
-  var t=new Thread(()=>{try{source.SetResult(Program.Locked(()=>engine.Clean(opts,picked,Store.Log,review,exit.Token)));}catch(Exception ex){source.SetException(ex);}});
+  var elapsed=Stopwatch.StartNew();
+  long lastUpdate=-100;
+  void Notify(CleanupStep step){
+   // Record actual moves even if the user cancels during a shell operation.
+   if(step.Phase=="已回收"&&step.Entry!=null)moved.Add(step.Entry);
+   long now=elapsed.ElapsedMilliseconds;
+   if(now-Interlocked.Read(ref lastUpdate)<90&&step.Files>0&&step.Checked<step.Files)return;
+   Interlocked.Exchange(ref lastUpdate,now);
+   Dispatcher.BeginInvoke(()=>{
+    if(cleaning!=active||active.IsCancellationRequested)return;
+    ShowCleanupProgress(step);
+   });
+  }
+  var t=new Thread(()=>{
+   try{source.SetResult(Program.Locked(()=>engine.Clean(cfg,picked,Store.Log,mode,active.Token,Notify)));}
+   catch(Exception ex){source.SetException(ex);}
+  });
   t.SetApartmentState(ApartmentState.STA);t.Start();
   string msg;
   try{
    var done=await source.Task;
-   msg=$"已回收 {Engine.Size(done.sum)} · 跳过 {picked.Length-done.count}";
-   if(done.count==picked.Length&&report!=null){
-    var moved=picked.ToHashSet();
-    report.Items.RemoveAll(moved.Contains);
-    BindItems();
-   }
+   msg=active.IsCancellationRequested?$"已停止 · 已回收 {done.count} 项":$"已回收 {Engine.Size(done.sum)} · 跳过 {picked.Length-done.count}";
   }catch(Exception ex){msg=ex.Message;}
   if(exit.IsCancellationRequested)return;
+  cleaning=null;
+  if(report!=null&&moved.Count>0){
+   Remember();
+   report.Items.RemoveAll(moved.Contains);
+   BindItems();
+  }
   Busy(false);
-  await Scan(msg);
+  if(active.IsCancellationRequested)EndStatus(msg,"已保留未处理的项目 · F5 刷新");
+  else await Scan(msg);
+ }
+ CancellationTokenSource? cleaning;
+ void StopCleaning(){
+  if(cleaning==null||cleaning.IsCancellationRequested)return;
+  cleaning.Cancel();ScanBtn.IsEnabled=false;
+  Status.Text="正在停止…";
+  Status.ToolTip="已交给 Windows 的移动操作结束后停止";
+ }
+ void ShowCleanupProgress(CleanupStep step){
+  string pos=$"{step.Position}/{step.Total}";
+  string files=step.Files>0?$" · {step.Checked:N0}/{step.Files:N0}":"";
+  string kind=step.Entry?.Kind??"";
+  Status.Text=ActualWidth<470?(step.Files>0?$"核验 {100L*step.Checked/step.Files}%":pos):ActualWidth<680?$"{step.Phase} {pos}":$"{step.Phase} {pos}  {kind}{files}".TrimEnd();
+  Status.ToolTip=$"{step.Phase} {pos}  {kind}{files}\n{step.Entry?.Full}\nEsc 停止清理";
  }
  void Save(object s,RoutedEventArgs e){
   try{

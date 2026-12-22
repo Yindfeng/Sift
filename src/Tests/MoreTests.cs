@@ -64,6 +64,31 @@ static class MoreTests {
   var dup=found.Items.Single(i=>i.Id=="model");
   File.WriteAllText(dup.Keeper!,"changed");
   check(eg.Clean(cfg,[dup],log.WriteLine,manual).count==0&&File.Exists(dup.Full),"model preserved if keeper changes");
+  for(int j=0;j<640;j++)Create($"pkg/node_modules/lib/example{j}.js","// fixture");
+  var node=eg.Scan(cfg,manual).Items.Single(x=>x.Id=="node");
+  using(var cancel=new CancellationTokenSource()){
+   bool started=false;
+   var done=eg.Clean(cfg,[node],log.WriteLine,manual,cancel.Token,step=>{
+    if(step.Files>=640&&step.Checked==0){started=true;cancel.Cancel();}
+   });
+   check(started&&done.count==0&&Directory.Exists(node.Full),"stop inside large dependency verification");
+  }
+  bool changed=false;
+  var result=eg.Clean(cfg,[node],log.WriteLine,manual,default,step=>{
+   if(step.Files>0&&step.Checked==step.Files){Create("pkg/node_modules/lib/late.txt","new");changed=true;}
+  });
+  check(changed&&result.count==0&&Directory.Exists(node.Full),"skip dependency directory changed during check");
+  var updatedNode=eg.Scan(cfg,manual).Items.Single(x=>x.Id=="node");
+  using(var locked=new FileStream(Path.Combine(node.Full,"lib","example320.js"),FileMode.Open,FileAccess.Read,FileShare.None)){
+   check(eg.Clean(cfg,[updatedNode],log.WriteLine,manual).count==0&&Directory.Exists(node.Full),"locked dependency retained during parallel checks");
+  }
+  using(var cancel=new CancellationTokenSource()){
+   var reached=false;
+   var stopped=eg.Clean(cfg,[updatedNode],log.WriteLine,manual,cancel.Token,step=>{
+    if(step.Phase=="移入回收站"){reached=true;cancel.Cancel();}
+   });
+   check(reached&&stopped.count==0&&Directory.Exists(node.Full),"valid dependency reaches move stage and can still be stopped");
+  }
   var p=Path.Combine(root,"fake-profile");
   foreach(var (name,id) in new[]{("GPUCache","appgpu"),("Code Cache","appcode"),("Cache/Cache_Data","apphttp"),("remote_plugin_catalog","appmeta")}){
    var sub=Path.Combine(p,name);Directory.CreateDirectory(sub);

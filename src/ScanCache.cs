@@ -23,7 +23,7 @@ sealed record ScanSnapshot(string Key,DateTime Saved,Result Report,ScanIndex Ind
  static string FileName=>Path.Combine(Store.Home,"preview-v1.json");
  const long Limit=32*1024*1024;
  public static string Identity(Options o,Review m){
-  var data=new {o.CacheDays,o.MediaDays,o.Rules,o.DefaultRoots,o.Roots,o.CacheRoots,o.Packages,m,locations=Paths.Locations(o)};
+  var data=new {history=File.GetLastWriteTimeUtc(Store.Logfile).Ticks,o.CacheDays,o.MediaDays,o.Rules,o.DefaultRoots,o.Roots,o.CacheRoots,o.Packages,m,locations=Paths.Locations(o)};
   return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(data)));
  }
  public static ScanSnapshot? Load(string key,string? file=null){

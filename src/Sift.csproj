@@ -7,7 +7,7 @@
  <AssemblyName>Sift</AssemblyName><Product>Sift · 工作区清理</Product>
  <Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings>
  <NuGetAudit>false</NuGetAudit><DebugType>none</DebugType>
-<Version>2.1.0</Version>
+<Version>2.1.1</Version>
  <UseWindowsForms>true</UseWindowsForms>
  <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
  <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>

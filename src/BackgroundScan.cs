@@ -7,10 +7,11 @@ public partial class Desk {
  ScanSnapshot? latest;
  bool usePreview;
  void RefreshControls(){
-  bool running=scanning!=null;
+  bool running=scanning!=null||busy;
+  ScanBtn.IsEnabled=cleaning?.IsCancellationRequested!=true;
   ScanBtn.Content=running?"\uE71A":"\uE72C";
-  ScanBtn.ToolTip=running?"取消扫描  Esc":"重新扫描  F5";
-  AutomationProperties.SetName(ScanBtn,running?"取消扫描":"重新扫描");
+  ScanBtn.ToolTip=busy?"停止清理  Esc":running?"取消扫描  Esc":"重新扫描  F5";
+  AutomationProperties.SetName(ScanBtn,busy?"停止清理":running?"取消扫描":"重新扫描");
   ScanBtn.Visibility=HomePanel.Visibility==Visibility.Visible||running?Visibility.Visible:Visibility.Collapsed;
   ShowActivity(busy||running);
   All.IsEnabled=!busy&&Rows.Items.Count>0;
@@ -103,6 +104,6 @@ public partial class Desk {
   finally{if(scanning==active){scanning=null;RefreshControls();}}
  }
  async void Refresh(object s,RoutedEventArgs e){
-  if(scanning!=null)CancelScan();else await Scan();
+  if(busy)StopCleaning();else if(scanning!=null)CancelScan();else await Scan();
  }
 }
