@@ -66,8 +66,8 @@
      <Button x:Name="Journal" Style="{StaticResource Icon}" Content="&#xE81C;" ToolTip="运行记录" Click="Navigate"/>
      <Button x:Name="Setup" Style="{StaticResource Icon}" Content="&#xE713;" ToolTip="计划与规则" Click="Navigate"/>
      <Border Width="1" Height="14" Background="#3D414F" Margin="7,0"/>
-     <Button Style="{StaticResource Icon}" Content="&#xE921;" ToolTip="最小化" Click="Minimize"/>
-     <Button x:Name="CloseButton" Style="{StaticResource Icon}" Content="&#xE8BB;" ToolTip="关闭窗口，保留每周计划" Click="Quit"/>
+     <Button x:Name="MinimizeButton" Style="{StaticResource Icon}" Content="&#xE921;" AutomationProperties.Name="最小化" ToolTip="最小化" Click="Minimize"/>
+     <Button x:Name="CloseButton" Style="{StaticResource Icon}" Content="&#xE8BB;" AutomationProperties.Name="退出 Sift" ToolTip="退出 Sift" Click="Quit"/>
     </StackPanel>
     <StackPanel Orientation="Horizontal">
      <Button x:Name="Back" Style="{StaticResource Icon}" Content="&#xE72B;" Click="Navigate" ToolTip="返回  Esc" Visibility="Collapsed"/>
@@ -235,7 +235,7 @@
         <DockPanel Height="50"><Button x:Name="CacheAge" Style="{StaticResource Choice}" Click="Choose" DockPanel.Dock="Right" VerticalAlignment="Center"/><TextBlock VerticalAlignment="Center" Text="缓存与分片"/></DockPanel>
         <DockPanel Height="50"><Button x:Name="MediaAge" Style="{StaticResource Choice}" Click="Choose" DockPanel.Dock="Right" VerticalAlignment="Center"/><TextBlock VerticalAlignment="Center" Text="媒体与副本"/></DockPanel>
         <Border Style="{StaticResource Line}"/>
-        <CheckBox x:Name="TrayToggle" Content="关闭窗口后驻留托盘" Height="50" Click="TrayChanged"/>
+        <CheckBox x:Name="TrayToggle" Content="最小化到托盘" Height="50" Click="TrayChanged"/>
         <CheckBox x:Name="AutoToggle" Content="开机自启动" Height="44" ToolTip="登录 Windows 后静默启动至托盘" Click="AutoChanged"/>
        </StackPanel>
       </ScrollViewer>

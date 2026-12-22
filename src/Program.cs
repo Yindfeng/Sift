@@ -22,6 +22,7 @@ static class Program {
    if(args.Length==1&&args[0]=="--pause")return Locked(()=>{Store.Save(Store.Load() with {Enabled=false});return 0;});
 #if DEBUG
    if(args.Length==1&&args[0]=="--test")return Tests.Run();
+   if(args.Length==1&&args[0]=="--test-window")return Desk.TestWindow();
    if(args.Length==1&&args[0]=="--scanpreview")return new Application().Run(new Desk(true,true));
    if(args.Length==1&&args[0]=="--render")return new Application().Run(new Desk(true));
 #endif
@@ -60,6 +61,7 @@ public partial class Desk:Window {
   if(Rows.SelectedItems.Count==Rows.Items.Count)Rows.UnselectAll();else Rows.SelectAll();
  }
  bool busy,queue=true;
+ readonly CancellationTokenSource exit=new();
  readonly HashSet<Item> excluded=new();
  string longStatus="",shortStatus="";
  Result? report;
@@ -123,7 +125,7 @@ public partial class Desk:Window {
    }
 #endif
   };
-  Closing+=(_,e)=>{if(busy && !preview){e.Cancel=true;Status.Text="正在执行…";}};
+  Closing+=(_,_)=>exit.Cancel();
  }
  void Adapt(){
   bool small=ActualWidth<610;
@@ -142,7 +144,9 @@ public partial class Desk:Window {
   else if(e.LeftButton==System.Windows.Input.MouseButtonState.Pressed)DragMove();
  }
  void Quit(object s,RoutedEventArgs e)=>Close();
- void Minimize(object s,RoutedEventArgs e)=>WindowState=WindowState.Minimized;
+ void Minimize(object s,RoutedEventArgs e){
+  if(!Park())WindowState=WindowState.Minimized;
+ }
  void Keys(object s,System.Windows.Input.KeyEventArgs e){
   if(e.Key==System.Windows.Input.Key.Escape){if(Picker.IsOpen)Picker.IsOpen=false;else Page(Back);}
   if(e.Key==System.Windows.Input.Key.F5&&!busy&&HomePanel.IsVisible)_=Scan();
@@ -321,7 +325,8 @@ public partial class Desk:Window {
   if(MessageBox.Show(this,$"将所选 {picked.Length} 组（{Engine.Size(picked.Sum(x=>x.Bytes))}）移到回收站？\n\n{details}\n\n单份文件和依赖可能仍被项目引用。可从回收站还原。","确认清理",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
   Busy(true);Status.Text="清理中…";
   var source=new TaskCompletionSource<(int count,long sum)>(TaskCreationOptions.RunContinuationsAsynchronously);
-  var t=new Thread(()=>{try{source.SetResult(Program.Locked(()=>engine.Clean(opts,picked,Store.Log,review)));}catch(Exception ex){source.SetException(ex);}});
+  // Keep an in-flight shell operation alive, but never start the next item after exit.
+  var t=new Thread(()=>{try{source.SetResult(Program.Locked(()=>engine.Clean(opts,picked,Store.Log,review,exit.Token)));}catch(Exception ex){source.SetException(ex);}});
   t.SetApartmentState(ApartmentState.STA);t.Start();
   try{var done=await source.Task;await Scan($"已回收 {Engine.Size(done.sum)} · 跳过 {picked.Length-done.count}");}
   catch(Exception ex){await Scan(ex.Message);}

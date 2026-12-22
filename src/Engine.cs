@@ -318,19 +318,21 @@ partial class Engine(string[]? roots=null) {
   return Convert.ToHexString(sha.GetHashAndReset());
  }
  // Only a fresh scan can supply paths. An installation folder or protected origin is never passed to the shell.
- public (int count,long sum) Clean(Options cfg,IEnumerable<Item> selected,Action<string> log,Review mode=default){
+ public (int count,long sum) Clean(Options cfg,IEnumerable<Item> selected,Action<string> log,Review mode=default,CancellationToken stop=default){
   var pending=selected.Distinct().ToArray();
-  if(pending.Length==0)return (0,0);
+  if(pending.Length==0||stop.IsCancellationRequested)return (0,0);
   var valid=Scan(cfg,mode).Items.ToHashSet();
   int count=0;long sum=0;
   foreach(var item in pending){
+   if(stop.IsCancellationRequested)break;
    try{
     if(!valid.Contains(item)||!Fits(cfg,mode,item.Id)){log("已跳过变动项 "+item.Full);continue;}
     if(item.Id=="parts"){
-     long n=MoveParts(item,log);sum+=n;if(n==item.Bytes)count++;continue;
+     long n=MoveParts(item,log,stop);sum+=n;if(n==item.Bytes)count++;continue;
     }
     if(!ValidateAgain(item)){log("已跳过变动项 "+item.Full);continue;}
     log("准备移至回收站 "+item.Full);
+    if(stop.IsCancellationRequested)break;
     Recycle.Send(item.Full,item.Bytes);
     count++;sum+=item.Bytes;
     log($"已移入回收站  {item.Size}  {item.Full}"+(item.Keeper!=null?"  保留 "+item.Keeper:""));

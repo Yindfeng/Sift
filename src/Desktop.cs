@@ -23,8 +23,8 @@ static class Host {
   app.MainWindow=desk;
   var listener=ThreadPool.RegisterWaitForSingleObject(signal,(_,_)=>app.Dispatcher.BeginInvoke(()=>desk.Restore()),null,Timeout.Infinite,false);
   desk.AttachTray();
-  if(!quiet||!desk.TrayReady)desk.Show();
-  else new System.Windows.Interop.WindowInteropHelper(desk).EnsureHandle();
+  if(quiet)new System.Windows.Interop.WindowInteropHelper(desk).EnsureHandle();
+  if(!quiet||!desk.Park())desk.Show();
   int rc=app.Run();
   listener.Unregister(null);
   return rc;
@@ -32,11 +32,18 @@ static class Host {
 }
 public partial class Desk {
  Forms.NotifyIcon? tray;
- bool leaving;
- public bool TrayReady=>tray?.Visible==true;
+ WindowState restoreState=WindowState.Normal;
+ public bool Park(){
+  if(!opts.Tray||tray==null)return false;
+  tray.Visible=true;
+  Hide();
+  return true;
+ }
  public void Restore(){
   bool wasVisible=IsVisible;
-  ShowInTaskbar=true;Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
+  if(WindowState==WindowState.Minimized)WindowState=restoreState;
+  Show();
+  if(tray!=null)tray.Visible=false;
   Activate();Focus();
   if(!wasVisible&&!busy&&report!=null&&HomePanel.IsVisible)_=Scan();
  }
@@ -48,16 +55,15 @@ public partial class Desk {
    menu.Items.Add("设置",null,(_,_)=>{Restore();Page(Setup);});
    menu.Items.Add("回收站",null,(_,_)=>Open("explorer.exe","shell:RecycleBinFolder"));
    menu.Items.Add(new Forms.ToolStripSeparator());
-   menu.Items.Add("退出 Sift",null,(_,_)=>{if(busy){Restore();Status.Text="请等待当前操作完成";return;}leaving=true;Close();});
+   menu.Items.Add("退出 Sift",null,(_,_)=>Close());
    tray=new Forms.NotifyIcon{Text="Sift · 工作区清理",Icon=System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!)??System.Drawing.SystemIcons.Application,ContextMenuStrip=menu};
    tray.MouseClick+=(_,e)=>{if(e.Button==Forms.MouseButtons.Left)Restore();};
-   Closing+=(_,e)=>{
-    if(!leaving&&TrayReady){e.Cancel=true;Hide();}
+   StateChanged+=(_,_)=>{
+    if(WindowState==WindowState.Minimized)Park();
+    else restoreState=WindowState;
    };
-   Application.Current.SessionEnding+=(_,_)=>{leaving=true;busy=false;};
    Closed+=(_,_)=>{tray.Visible=false;tray.Dispose();menu.Dispose();Application.Current.Shutdown();};
   }
-  tray.Visible=opts.Tray;
-  CloseButton.ToolTip=opts.Tray?"隐藏到托盘":"关闭";
+  MinimizeButton.ToolTip=opts.Tray?"最小化到托盘":"最小化";
  }
 }

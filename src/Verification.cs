@@ -104,17 +104,20 @@ partial class Engine {
    }catch(Exception ex){result.Skip("分片 · "+ex.Message);}
   }
  }
- static long MoveParts(Item i,Action<string> log){
+ static long MoveParts(Item i,Action<string> log,CancellationToken stop){
   if(i.Keeper==null||i.Members==null||!Safe(i.Full)||!Safe(Path.GetDirectoryName(i.Keeper)!)||(File.GetAttributes(i.Keeper)&FileAttributes.ReparsePoint)!=0)return 0;
   var a=new byte[262144];var b=new byte[a.Length];
   using var src=File.OpenRead(i.Keeper);
   if(Convert.ToHexString(SHA256.HashData(src))!=i.Signature)return 0;
   long total=0;
   foreach(string p in i.Members.Split('|')){
+   if(stop.IsCancellationRequested)break;
    if(!CI.Equals(Path.GetDirectoryName(p),i.Full)||PartInfo(p) is not {} info||!ComparePart(p,src,info.offset?info.n:total,a,b))break;
    var n=new FileInfo(p).Length;
    try{
-    log("准备移至回收站 "+p);Recycle.Send(p,n);total+=n;log("已移入回收站  "+p+"  保留 "+i.Keeper);
+    log("准备移至回收站 "+p);
+    if(stop.IsCancellationRequested)break;
+    Recycle.Send(p,n);total+=n;log("已移入回收站  "+p+"  保留 "+i.Keeper);
    }catch(Exception e){log("未完成 "+p+" "+e.Message);break;}
   }
   return total;

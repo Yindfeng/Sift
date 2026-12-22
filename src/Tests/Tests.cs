@@ -45,6 +45,9 @@ static class Tests {
    var manual=engine.Scan(cfg,fresh);
    Check(manual.Items.Count==5&&manual.Items.All(i=>!i.Full.StartsWith(unsafeW)),"immediate mode only adds new, recognized cache");
    var recent=manual.Items.Single(i=>i.Full.StartsWith(W(0,"new")));
+   using(var stop=new CancellationTokenSource()){
+    Check(engine.Clean(cfg,[recent],_=>stop.Cancel(),fresh,stop.Token).count==0&&Directory.Exists(recent.Full),"exit cancels a pending move");
+   }
    Check(engine.Clean(cfg,[recent],log.WriteLine).count==0&&Directory.Exists(recent.Full),"weekly rejects unexpired manual selection");
    Check(engine.Clean(cfg,[recent],log.WriteLine,fresh).count==1&&!Directory.Exists(recent.Full),"manual recycle bypasses age only");
    var duplicate=r.Items.Single(i=>i.Id=="dframes");
