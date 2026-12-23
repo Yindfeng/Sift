@@ -1,14 +1,18 @@
-https://github.com/user-attachments/assets/1e3f6978-c80b-4d0d-a33f-2b1821f5dd88
+**简体中文** · [English](README.en.md)
 
 # Sift
 
-[下载 Windows x64 版](https://github.com/Yindfeng/Sift/releases/latest/download/Sift.exe) · [2.1.1 更新说明](https://github.com/Yindfeng/Sift/releases/tag/v2.1.1) · [清理进度](#清理进度) · [每周清理与托盘](#每周清理与托盘)
+[下载 Windows x64 版](https://github.com/Yindfeng/Sift/releases/latest/download/Sift.exe) · [操作演示](#操作演示) · [2.1.1 更新说明](https://github.com/Yindfeng/Sift/releases/tag/v2.1.1) · [清理进度](#清理进度) · [每周清理与托盘](#每周清理与托盘)
 
 Sift 是我给 Windows 版 Codex 做的一款工作区清理工具。用 Codex 剪完一段视频，成片只有几十兆，工作目录里却可能还留着几百张帧图、转写音频和一堆构建缓存。时间久了，我自己也分不清哪些还要用。
 
 后来我把缓存搬到了另一个盘，旧目录还在，点进去却是同一批文件。所以我给 Sift 加了路径核对。它会显示文件实际放在哪个盘，同一个位置只算一次。想保留某组帧图，取消勾选就行，右下角的容量会跟着变。
 
 <img src="docs/main.png" width="770" alt="Sift 主窗口，左边按日期和磁盘查看占用，右边勾选待清理项目">
+
+## 操作演示
+
+https://github.com/user-attachments/assets/1e3f6978-c80b-4d0d-a33f-2b1821f5dd88
 
 ## 开始使用
 
@@ -96,6 +100,10 @@ Sift 在本机扫描，跳过聊天记录、归档会话、凭据、生成图片
 为加快复扫，Sift 会根据文件路径、大小、创建和修改时间复用查重结果。预览索引 `preview-v1.json` 只保留最近一次完成的快照，包含本地路径、大小和文件摘要，不包含文件正文。退出后可删除，下一次启动会重建。每周任务和清理核验均不使用预览索引。
 
 配置、索引、窗口尺寸和清理记录保存在 `%LOCALAPPDATA%\Sift`。启用计划或自启动后，这里还会保留一份运行程序。移除软件前，先关闭每周清理和开机自启动，保存后退出 Sift。
+
+## 反馈问题
+
+发现不该出现的项目，先取消勾选。可以在 [Issues](https://github.com/Yindfeng/Sift/issues) 里写下软件版本、清理类型和预期结果。公开截图前记得遮住个人路径和文件名。
 
 ## 从源码构建
 
